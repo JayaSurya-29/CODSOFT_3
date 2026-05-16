@@ -1,0 +1,346 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Movie Recommendation System</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <div class="logo">
+                <span class="logo-icon">🎬</span>
+                <h1>Movie Recommender</h1>
+            </div>
+            <p class="subtitle">Discover your next favorite film</p>
+            <div class="favorites-section">
+                <button id="favorites-btn" class="favorites-btn">⭐ Favorites (<span id="favorites-count">0</span>)</button>
+            </div>
+        </header>
+
+        <main class="main-content">
+            <section class="selector-section">
+                <label for="search-input" class="label">Search for a movie you like:</label>
+                <input type="text" id="search-input" class="search-input" placeholder="Start typing to search...">
+                <div id="movie-list" class="movie-list hidden"></div>
+                <button id="recommend-btn" class="recommend-btn" disabled>Get Recommendations</button>
+            </section>
+
+            <section id="results-section" class="results-section hidden">
+                <div class="controls-bar">
+                    <h2 class="results-title">Recommended for You</h2>
+                    <div class="controls">
+                        <select id="sort-select" class="control-select">
+                            <option value="default">Sort by: Recommended</option>
+                            <option value="rating-desc">Rating (High to Low)</option>
+                            <option value="rating-asc">Rating (Low to High)</option>
+                            <option value="year-desc">Year (Newest)</option>
+                            <option value="year-asc">Year (Oldest)</option>
+                            <option value="title-asc">Title (A-Z)</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="recommendations-grid" class="recommendations-grid"></div>
+            </section>
+        </main>
+    </div>
+
+    <div id="favorites-modal" class="modal hidden">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 class="modal-title">Your Favorites</h2>
+                <button id="close-favorites" class="close-modal">&times;</button>
+            </div>
+            <div id="favorites-list" class="favorites-list"></div>
+        </div>
+    </div>
+
+    <div id="details-modal" class="modal hidden">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h2 id="details-title" class="modal-title"></h2>
+                <button id="close-details" class="close-modal">&times;</button>
+            </div>
+            <div id="details-body" class="modal-body"></div>
+        </div>
+    </div>
+
+    <script>
+        const allMovies = {{ movies | tojson }};
+        const searchInput = document.getElementById('search-input');
+        const movieList = document.getElementById('movie-list');
+        const recommendBtn = document.getElementById('recommend-btn');
+        const resultsSection = document.getElementById('results-section');
+        const recommendationsGrid = document.getElementById('recommendations-grid');
+        const sortSelect = document.getElementById('sort-select');
+        const favoritesBtn = document.getElementById('favorites-btn');
+        const favoritesModal = document.getElementById('favorites-modal');
+        const closeFavorites = document.getElementById('close-favorites');
+        const favoritesList = document.getElementById('favorites-list');
+        const favoritesCount = document.getElementById('favorites-count');
+        const detailsModal = document.getElementById('details-modal');
+        const closeDetails = document.getElementById('close-details');
+        const detailsTitle = document.getElementById('details-title');
+        const detailsBody = document.getElementById('details-body');
+
+        let selectedMovie = null;
+        let currentRecommendations = [];
+        let favorites = JSON.parse(localStorage.getItem('movieFavorites') || '[]');
+
+        updateFavoritesCount();
+
+        searchInput.addEventListener('input', (e) => {
+            const query = e.target.value.toLowerCase().trim();
+            if (query.length === 0) {
+                movieList.classList.add('hidden');
+                selectedMovie = null;
+                recommendBtn.disabled = true;
+                return;
+            }
+
+            const filtered = allMovies.filter(movie => 
+                movie.title.toLowerCase().includes(query) ||
+                movie.genres.toLowerCase().includes(query) ||
+                movie.director.toLowerCase().includes(query)
+            );
+
+            if (filtered.length > 0) {
+                movieList.innerHTML = '';
+                filtered.forEach(movie => {
+                    const item = document.createElement('div');
+                    item.className = 'movie-list-item';
+                    item.innerHTML = `
+                        <div class="movie-list-title">${movie.title}</div>
+                        <div class="movie-list-meta">${movie.release_year} • ${movie.genres} • ⭐ ${movie.rating}</div>
+                    `;
+                    item.addEventListener('click', () => selectMovie(movie));
+                    movieList.appendChild(item);
+                });
+                movieList.classList.remove('hidden');
+            } else {
+                movieList.innerHTML = '<div class="movie-list-item no-results">No movies found</div>';
+                movieList.classList.remove('hidden');
+            }
+        });
+
+        function selectMovie(movie) {
+            selectedMovie = movie;
+            searchInput.value = movie.title;
+            movieList.classList.add('hidden');
+            recommendBtn.disabled = false;
+        }
+
+        recommendBtn.addEventListener('click', async () => {
+            if (!selectedMovie) {
+                alert('Please select a movie first!');
+                return;
+            }
+
+            recommendBtn.disabled = true;
+            recommendBtn.textContent = 'Loading...';
+
+            try {
+                const response = await fetch('/recommend', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ movie_title: selectedMovie.title })
+                });
+
+                const data = await response.json();
+
+                if (response.ok) {
+                    currentRecommendations = data.recommendations.map((movie, idx) => ({...movie, originalIndex: idx}));
+                    displayRecommendations(currentRecommendations);
+                } else {
+                    alert(data.error || 'An error occurred');
+                }
+            } catch (error) {
+                console.error('Error:', error);
+                alert('Failed to get recommendations');
+            } finally {
+                recommendBtn.disabled = false;
+                recommendBtn.textContent = 'Get Recommendations';
+            }
+        });
+
+        sortSelect.addEventListener('change', () => {
+            if (currentRecommendations.length === 0) return;
+            
+            const sorted = [...currentRecommendations];
+            const sortValue = sortSelect.value;
+            
+            switch(sortValue) {
+                case 'rating-desc':
+                    sorted.sort((a, b) => b.rating - a.rating);
+                    break;
+                case 'rating-asc':
+                    sorted.sort((a, b) => a.rating - b.rating);
+                    break;
+                case 'year-desc':
+                    sorted.sort((a, b) => b.release_year - a.release_year);
+                    break;
+                case 'year-asc':
+                    sorted.sort((a, b) => a.release_year - b.release_year);
+                    break;
+                case 'title-asc':
+                    sorted.sort((a, b) => a.title.localeCompare(b.title));
+                    break;
+                default:
+                    sorted.sort((a, b) => a.originalIndex - b.originalIndex);
+            }
+            
+            displayRecommendations(sorted);
+        });
+
+        function displayRecommendations(recommendations) {
+            recommendationsGrid.innerHTML = '';
+            window.currentRecommendationsArray = recommendations;
+            recommendations.forEach((movie, index) => {
+                const isFavorite = favorites.some(f => f.title === movie.title);
+                const card = document.createElement('div');
+                card.className = 'movie-card';
+                card.style.animationDelay = `${index * 0.1}s`;
+                card.innerHTML = `
+                    <div class="movie-card-number">${index + 1}</div>
+                    <div class="movie-card-rating">⭐ ${movie.rating}</div>
+                    <button class="favorite-btn" data-index="${index}">
+                        ${isFavorite ? '❤️' : '🤍'}
+                    </button>
+                    <h3 class="movie-card-title">${movie.title}</h3>
+                    <div class="movie-card-meta">
+                        <span class="movie-card-year">${movie.release_year}</span>
+                        <span class="movie-card-genres">${movie.genres}</span>
+                    </div>
+                    <p class="movie-card-director">Directed by ${movie.director}</p>
+                    <button class="details-btn" data-index="${index}">View Details</button>
+                `;
+                recommendationsGrid.appendChild(card);
+            });
+
+            document.querySelectorAll('.favorite-btn').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    const index = parseInt(btn.dataset.index);
+                    const movie = window.currentRecommendationsArray[index];
+                    toggleFavorite(movie);
+                    displayRecommendations(recommendations);
+                });
+            });
+
+            document.querySelectorAll('.details-btn').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const index = parseInt(btn.dataset.index);
+                    const movie = window.currentRecommendationsArray[index];
+                    showMovieDetails(movie);
+                });
+            });
+
+            resultsSection.classList.remove('hidden');
+            resultsSection.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function toggleFavorite(movie) {
+            const index = favorites.findIndex(f => f.title === movie.title);
+            if (index > -1) {
+                favorites.splice(index, 1);
+            } else {
+                favorites.push(movie);
+            }
+            localStorage.setItem('movieFavorites', JSON.stringify(favorites));
+            updateFavoritesCount();
+        }
+
+        function updateFavoritesCount() {
+            favoritesCount.textContent = favorites.length;
+        }
+
+        function showMovieDetails(movie) {
+            detailsTitle.textContent = movie.title;
+            detailsBody.innerHTML = `
+                <div class="detail-item">
+                    <span class="detail-label">Release Year:</span>
+                    <span class="detail-value">${movie.release_year}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Genres:</span>
+                    <span class="detail-value">${movie.genres}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Director:</span>
+                    <span class="detail-value">${movie.director}</span>
+                </div>
+                <div class="detail-item">
+                    <span class="detail-label">Rating:</span>
+                    <span class="detail-value">⭐ ${movie.rating}/10</span>
+                </div>
+            `;
+            detailsModal.classList.remove('hidden');
+        }
+
+        favoritesBtn.addEventListener('click', () => {
+            renderFavoritesList();
+            favoritesModal.classList.remove('hidden');
+        });
+
+        closeFavorites.addEventListener('click', () => {
+            favoritesModal.classList.add('hidden');
+        });
+
+        closeDetails.addEventListener('click', () => {
+            detailsModal.classList.add('hidden');
+        });
+
+        [favoritesModal, detailsModal].forEach(modal => {
+            modal.addEventListener('click', (e) => {
+                if (e.target === modal) {
+                    modal.classList.add('hidden');
+                }
+            });
+        });
+
+        function renderFavoritesList() {
+            if (favorites.length === 0) {
+                favoritesList.innerHTML = '<p class="empty-favorites">No favorites yet. Start adding some!</p>';
+                return;
+            }
+
+            favoritesList.innerHTML = '';
+            favorites.forEach((movie, index) => {
+                const item = document.createElement('div');
+                item.className = 'favorite-item';
+                item.innerHTML = `
+                    <div class="favorite-info">
+                        <div class="favorite-title">${movie.title}</div>
+                        <div class="favorite-meta">${movie.release_year} • ⭐ ${movie.rating}</div>
+                    </div>
+                    <button class="remove-favorite" data-index="${index}">Remove</button>
+                `;
+                favoritesList.appendChild(item);
+            });
+
+            document.querySelectorAll('.remove-favorite').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const index = parseInt(btn.dataset.index);
+                    favorites.splice(index, 1);
+                    localStorage.setItem('movieFavorites', JSON.stringify(favorites));
+                    updateFavoritesCount();
+                    renderFavoritesList();
+                    if (currentRecommendations.length > 0) {
+                        displayRecommendations(currentRecommendations);
+                    }
+                });
+            });
+        }
+
+        document.addEventListener('click', (e) => {
+            if (!searchInput.contains(e.target) && !movieList.contains(e.target)) {
+                movieList.classList.add('hidden');
+            }
+        });
+    </script>
+</body>
+</html>
